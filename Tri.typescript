@@ -1,0 +1,146 @@
+t express = require("express");
+const fetch = require("node-fetch");
+const sqlite3 = require("sqlite3").verbose();
+const cors = require("cors");
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const API_KEY = "YOUR_GOOGLE_PLACES_API_KEY";
+
+// Database setup
+const db = new sqlite3.Database("leads.db");
+db.run(`CREATE TABLE IF NOT EXISTS leads (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  type TEXT,
+  location TEXT
+)`);
+
+// Fetch from Google Places
+app.get("/api/search", async (req, res) => {
+  const { query } = req.query;
+  const url = `https://maps.googleapis.com/maps/api/place/textsearch/json?query=${encodeURIComponent(query)}&key=${API_KEY}`;
+
+  const response = await fetch(url);
+  const data = await response.json();
+
+  const leads = data.results.map((place) => ({
+    id: place.place_id,
+    name: place.name,
+    type: inferType(place.name),
+    location: place.formatted_address,
+  }));
+
+  res.json(leads);
+});
+
+function inferType(name) {
+  const lower = name.toLowerCase();
+  if (lower.includes("construction")) return "Construction Site";
+  if (lower.includes("warehouse")) return "Warehouse";
+  return "Retail";
+}
+
+// Save lead
+app.post("/api/leads", (req, res) => {
+  const { id, name, type, location } = req.body;
+  db.run(`INSERT OR REPLACE INTO leads VALUES (?, ?, ?, ?)`, [id, name, type, location]);
+  res.sendStatus(200);
+});
+
+// Get leads
+app.get("/api/leads", (req, res) => {
+  db.all("SELECT * FROM leads", [], (err, rows) => {
+    res.json(rows);
+  });
+});
+
+// Delete lead
+app.delete("/api/leads/:id", (req, res) => {
+  db.run("DELETE FROM leads WHERE id = ?", [req.params.id]);
+  res.sendStatus(200);
+});
+
+app.listen(5000, () => console.log("Server running on port 5000"));
+
+// ================= FRONTEND (App.js) =================
+import React, { useEffect, useState } from "react";
+
+export default function App() {
+  const [query, setQuery] = useState("warehouses in Chicago");
+  const [leads, setLeads] = useState([]);
+  const [manual, setManual] = useState({ name: "", type: "Warehouse", location: "" });
+
+  useEffect(() => {
+    fetchSaved();
+  }, []);
+
+  const fetchSaved = async () => {
+    const res = await fetch("http://localhost:5000/api/leads");
+    const data = await res.json();
+    setLeads(data);
+  };
+
+  const fetchLeads = async () => {
+    const res = await fetch(`http://localhost:5000/api/search?query=${query}`);
+    const data = await res.json();
+    setLeads(data);
+  };
+
+  const saveLead = async (lead) => {
+    await fetch("http://localhost:5000/api/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(lead),
+    });
+    fetchSaved();
+  };
+
+  const deleteLead = async (id) => {
+    await fetch(`http://localhost:5000/api/leads/${id}`, { method: "DELETE" });
+    fetchSaved();
+  };
+
+  const getPriority = (type) => {
+    return type === "Construction Site" || type === "Warehouse" ? "HIGH" : "LOW";
+  };
+
+  const addManualLead = () => {
+    const newLead = { id: Date.now().toString(), ...manual };
+    saveLead(newLead);
+    setManual({ name: "", type: "Warehouse", location: "" });
+  };
+
+  return (
+    <div className="p-6 max-w-4xl mx-auto">
+      <h1 className="text-2xl font-bold mb-4">🛡️ Trishula AI Lead Finder</h1>
+
+      <div className="flex gap-2 mb-4">
+        <input value={query} onChange={(e) => setQuery(e.target.value)} className="border p-2 flex-1" />
+        <button onClick={fetchLeads} className="bg-blue-500 text-white px-4 py-2">Search</button>
+      </div>
+
+      <div className="border p-4 mb-4">
+        <input placeholder="Name" value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} />
+        <select value={manual.type} onChange={(e) => setManual({ ...manual, type: e.target.value })}>
+          <option>Construction Site</option>
+          <option>Warehouse</option>
+          <option>Retail</option>
+        </select>
+        <input placeholder="Location" value={manual.location} onChange={(e) => setManual({ ...manual, location: e.target.value })} />
+        <button onClick={addManualLead}>Add</button>
+      </div>
+
+      {leads.map((l) => (
+        <div key={l.id} className="border p-2 mb-2">
+          <b>{l.name}</b> - {l.type} - {l.location}
+          <div>{getPriority(l.type) === "HIGH" ? "🔴 High" : "🟢 Low"}</div>
+          <button onClick={() => saveLead(l)}>Save</button>
+          <button onClick={() => deleteLead(l.id)}>Delete</button>
+        </div>
+      ))}
+    </div>
+  );
+}
